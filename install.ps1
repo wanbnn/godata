@@ -14,11 +14,7 @@ $pythonInstallerUrls = @{
     "ARM64" = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-arm64.exe"
     "x86"   = "https://www.python.org/ftp/python/3.12.10/python-3.12.10.exe"
 }
-$odbcUrls = @{
-    "AMD64" = "https://download.microsoft.com/download/7bf9fad4-0f21-486d-a750-fc990ded5624/amd64/1033/msodbcsql.msi"
-    "ARM64" = "https://download.microsoft.com/download/76504d2d-06b3-4262-8bc9-855ffd08d7be/arm64/1033/msodbcsql.msi"
-    "x86"   = "https://download.microsoft.com/download/c0d0dcf1-bd9b-46ec-a659-5046ee11d1d1/x86/1033/msodbcsql.msi"
-}
+$jdbcVersion = "13.2.1"
 
 function Write-Step([string]$Message) {
     Write-Host "`n==> $Message" -ForegroundColor Cyan
@@ -75,13 +71,7 @@ function Get-CompatiblePython {
     return $null
 }
 
-function Test-OdbcDriver {
-    $paths = @(
-        "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\ODBC\ODBCINST.INI\ODBC Driver 18 for SQL Server",
-        "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\ODBC\ODBCINST.INI\ODBC Driver 18 for SQL Server"
-    )
-    return [bool]($paths | Where-Object { Test-Path $_ } | Select-Object -First 1)
-}
+
 
 function New-ApiKey {
     $bytes = New-Object byte[] 32
@@ -165,27 +155,29 @@ try {
     if (-not $pythonExe) { throw "Não foi possível instalar/localizar Python 3.11 ou superior." }
     Write-Host "Python: $pythonExe" -ForegroundColor Green
 
-    if (-not (Test-OdbcDriver)) {
-        Write-Step "Instalando Microsoft ODBC Driver 18 for SQL Server"
-        $architecture = $env:PROCESSOR_ARCHITECTURE
-        if (-not $odbcUrls.ContainsKey($architecture)) { $architecture = "x86" }
-        $odbcInstaller = Join-Path $tempDir "msodbcsql.msi"
-        Download-File $odbcUrls[$architecture] $odbcInstaller
-        $arguments = "/i `"$odbcInstaller`" /qn /norestart IACCEPTMSODBCSQLLICENSETERMS=YES"
-        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-            [Security.Principal.WindowsBuiltInRole]::Administrator
-        )
-        if ($isAdmin) {
-            $process = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
-        } else {
-            Write-Host "O Windows pode solicitar confirmação UAC para instalar o driver oficial." -ForegroundColor Yellow
-            $process = Start-Process msiexec.exe -ArgumentList $arguments -Verb RunAs -Wait -PassThru
-        }
-        if ($process.ExitCode -notin @(0, 3010)) { throw "Instalador ODBC retornou $($process.ExitCode)." }
-        if (-not (Test-OdbcDriver)) { throw "ODBC Driver 18 não foi detectado após a instalação." }
-    } else {
-        Write-Host "ODBC Driver 18 já instalado." -ForegroundColor Green
+    Write-Step "Instalando Java 21 e Microsoft JDBC Driver"
+    $architecture = & $pythonExe -c "import platform,struct; print('x64' if struct.calcsize('P') == 8 and platform.machine().lower() in ('amd64','x86_64') else 'unsupported')"
+    if ($architecture -ne "x64") { throw "O instalador JDBC requer Python Windows x64 para autenticação integrada." }
+    $jdbcDir = Join-Path $InstallDir "bin\jdbc"
+    $javaDir = Join-Path $InstallDir "bin\java"
+    New-Item -ItemType Directory -Path $jdbcDir -Force | Out-Null
+    $jvmDll = Join-Path $javaDir "bin\server\jvm.dll"
+    if (-not (Test-Path -LiteralPath $jvmDll)) {
+        $javaZip = Join-Path $tempDir "java.zip"
+        Download-File "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse" $javaZip
+        $javaExtract = Join-Path $tempDir "java"
+        Expand-Archive -LiteralPath $javaZip -DestinationPath $javaExtract -Force
+        $javaSource = Get-ChildItem -LiteralPath $javaExtract -Directory | Where-Object { Test-Path (Join-Path $_.FullName "bin\server\jvm.dll") } | Select-Object -First 1
+        if (-not $javaSource) { throw "Java runtime não localizado." }
+        New-Item -ItemType Directory -Path $javaDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $javaSource.FullName "*") -Destination $javaDir -Recurse -Force
     }
+    if (-not (Test-Path -LiteralPath $jvmDll)) { throw "JVM não localizada." }
+    $maven = "https://repo.maven.apache.org/maven2/com/microsoft/sqlserver"
+    $jar = Join-Path $jdbcDir "mssql-jdbc.jar"
+    $auth = Join-Path $jdbcDir "mssql-jdbc_auth-$jdbcVersion.x64.dll"
+    Download-File "$maven/mssql-jdbc/$jdbcVersion.jre11/mssql-jdbc-$jdbcVersion.jre11.jar" $jar
+    Download-File "$maven/mssql-jdbc_auth/$jdbcVersion.x64/mssql-jdbc_auth-$jdbcVersion.x64.dll" $auth
 
     Write-Step "Instalando cloudflared"
     $binDir = Join-Path $InstallDir "bin"
@@ -212,6 +204,10 @@ try {
     & $venvPython -m pip install --disable-pip-version-check $InstallDir
     if ($LASTEXITCODE -ne 0) { throw "Falha ao instalar dependências do GoData." }
 
+    Write-Step "Validando runtime JDBC"
+    & $venvPython -c "import jpype,sys; jpype.startJVM(sys.argv[1], classpath=[sys.argv[2]]); jpype.JClass('com.microsoft.sqlserver.jdbc.SQLServerDataSource')" $jvmDll $jar
+    if ($LASTEXITCODE -ne 0) { throw "Falha ao carregar o driver JDBC." }
+
     Write-Step "Gerando configuração segura"
     $envFile = Join-Path $InstallDir ".env"
     $existingKey = $null
@@ -222,7 +218,9 @@ try {
     $apiKey = if ($existingKey) { $existingKey } else { New-ApiKey }
     @(
         "GODATA_API_KEY=$apiKey",
-        "GODATA_ODBC_DRIVER=ODBC Driver 18 for SQL Server",
+        "GODATA_JDBC_JAR=bin/jdbc/mssql-jdbc.jar",
+        "GODATA_JDBC_AUTH_DIR=bin/jdbc",
+        "GODATA_JVM_PATH=bin/java/bin/server/jvm.dll",
         "GODATA_ENCRYPT=true",
         "GODATA_TRUST_SERVER_CERTIFICATE=true",
         "GODATA_CONNECTION_TIMEOUT_SECONDS=2048",
