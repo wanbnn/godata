@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 
 class GoDataError(RuntimeError):
@@ -184,6 +185,9 @@ class Engine:
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         headers = {"Accept": "application/json", "X-API-Key": self.api_key}
+        target = urlsplit(self.url)
+        if target.scheme == "https" and (target.hostname or "").endswith((".serveo.net", ".serveousercontent.com")):
+            headers["serveo-skip-browser-warning"] = "true"
         data = None
         if payload is not None:
             headers["Content-Type"] = "application/json"

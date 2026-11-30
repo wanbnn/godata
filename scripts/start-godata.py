@@ -89,7 +89,7 @@ def main() -> int:
         api_key = read_api_key()
         config = dotenv_values(ENV_FILE, encoding="utf-8-sig")
         provider = config.get("GODATA_TUNNEL_PROVIDER") or "auto"
-        if provider not in {"auto", "relay", "local", "cloudflare"}:
+        if provider not in {"auto", "relay", "local", "cloudflare", "ssh-auto", "localhostrun", "serveo"}:
             raise RuntimeError("GODATA_TUNNEL_PROVIDER inválido")
         app_environment = os.environ.copy()
         for name in tuple(app_environment):
@@ -126,6 +126,14 @@ def main() -> int:
                 print("Não foi possível iniciar o relay; modo local ativo.", flush=True)
         elif provider == "relay":
             print("Relay não configurado; modo local ativo.", flush=True)
+        elif provider in {"ssh-auto", "localhostrun", "serveo"}:
+            from godata.ssh_tunnel import select
+            order = ["localhostrun", "serveo"] if provider == "ssh-auto" else [provider]
+            tunnel, public_url, active_provider = select(order, LOG_DIR, app)
+            if tunnel is not None:
+                print(f"{active_provider}: {public_url}", flush=True)
+            else:
+                print("Nenhum túnel SSH validado; modo local ativo.", flush=True)
         elif provider == "cloudflare":
             try:
                 if not CLOUDFLARED_EXE.is_file():
@@ -151,6 +159,12 @@ def main() -> int:
             if tunnel is not None and tunnel.poll() is not None:
                 print("Provedor remoto encerrou; modo local continua ativo.", flush=True)
                 tunnel = None
+                if provider == "ssh-auto":
+                    # A failed connection is already closed; never run two public tunnels.
+                    order = [p for p in ["localhostrun", "serveo"] if p != active_provider]
+                    tunnel, public_url, active_provider = select(order, LOG_DIR, app)
+                    if tunnel is not None:
+                        print(f"Novo túnel {active_provider}: {public_url}", flush=True)
             time.sleep(1)
         return app.returncode
     except KeyboardInterrupt:
