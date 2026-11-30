@@ -27,6 +27,7 @@ class Session:
     pending: dict[str, asyncio.Queue] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closed: asyncio.Event = field(default_factory=asyncio.Event)
+    ready: bool = False
 
     async def send(self, frame):
         async with self.lock:
@@ -92,6 +93,7 @@ def create_app(registry=None):
         try:
             await ws.accept()
             await session.send({"type": "ready", "version": 1})
+            session.ready = True
             while True:
                 raw = await ws.receive_text()
                 if len(raw) > MAX_FRAME:
@@ -132,7 +134,7 @@ def create_app(registry=None):
         if len(request.url.query) > 8192:
             raise HTTPException(414, "Query string too long")
         session = app.state.sessions.get(agent_id)
-        if session is None or session.closed.is_set():
+        if session is None or not session.ready or session.closed.is_set():
             raise HTTPException(503, "Agent offline")
         if len(session.pending) >= MAX_INFLIGHT:
             raise HTTPException(429, "Agent busy")
