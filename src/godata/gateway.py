@@ -56,6 +56,10 @@ class SqlServerGateway:
             raise InvalidTargetError("Informe username e password juntos, com username não vazio")
         if username is not None and ("\x00" in username or "\x00" in password):
             raise InvalidTargetError("Credenciais possuem caracteres inválidos")
+        try:
+            jdbc.parse_server(server)
+        except ValueError as exc:
+            raise InvalidTargetError(str(exc)) from exc
         return server, database
 
     def execute(self, server: str, database: str, query: str, parameters: Sequence[Any], *, username: str | None = None, password: str | None = None) -> QueryResult:
