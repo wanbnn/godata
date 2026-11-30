@@ -23,6 +23,8 @@ dependencies = [
     "JPype1>=1.5.2,<2",
     "sqlglot>=28.10.1",
     "uvicorn[standard]>=0.35,<1",
+    "httpx>=0.28,<1",
+    "websockets>=14,<17",
 ]
 
 [project.urls]
@@ -31,7 +33,6 @@ Source = "https://github.com/wanbnn/godata"
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28,<1",
   "pytest>=8.4,<9",
 ]
 
@@ -43,6 +44,8 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.prpm.scripts]
+relay = ["uvicorn", "godata.relay_server:app", "--app-dir", "src", "--host", "127.0.0.1", "--port", "8080", "--ws-max-size", "2097152"]
+relay-agent = ["python", "-m", "godata.relay_agent"]
 dev = ["uvicorn", "godata.main:app", "--app-dir", "src", "--host", "127.0.0.1", "--port", "4400", "--reload"]
 start = ["uvicorn", "godata.main:app", "--app-dir", "src", "--host", "127.0.0.1", "--port", "4400"]
 tunnel = ["cloudflared", "tunnel", "--url", "http://127.0.0.1:4400"]
