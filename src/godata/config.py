@@ -45,7 +45,8 @@ def _boolean(name: str, default: bool) -> bool:
 @dataclass(frozen=True, slots=True)
 class Settings:
     api_key: str
-    odbc_driver: str = "ODBC Driver 18 for SQL Server"
+    jdbc_jar: str = "bin/jdbc/mssql-jdbc.jar"
+    jdbc_auth_dir: str = "bin/jdbc"
     encrypt: bool = True
     trust_server_certificate: bool = True
     connection_timeout_seconds: int = 2048
@@ -63,13 +64,10 @@ class Settings:
         if len(api_key) < 24:
             raise ConfigurationError("GODATA_API_KEY deve possuir ao menos 24 caracteres")
 
-        driver = os.getenv("GODATA_ODBC_DRIVER", "ODBC Driver 18 for SQL Server").strip()
-        if not driver or any(char in driver for char in ";{}\x00"):
-            raise ConfigurationError("GODATA_ODBC_DRIVER é inválido")
-
         return cls(
             api_key=api_key,
-            odbc_driver=driver,
+            jdbc_jar=os.getenv("GODATA_JDBC_JAR", "bin/jdbc/mssql-jdbc.jar"),
+            jdbc_auth_dir=os.getenv("GODATA_JDBC_AUTH_DIR", "bin/jdbc"),
             encrypt=_boolean("GODATA_ENCRYPT", True),
             trust_server_certificate=_boolean("GODATA_TRUST_SERVER_CERTIFICATE", True),
             connection_timeout_seconds=_positive_int("GODATA_CONNECTION_TIMEOUT_SECONDS", 2048),
