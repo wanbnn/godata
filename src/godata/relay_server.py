@@ -57,15 +57,17 @@ def create_app(registry=None):
         if not isinstance(entries, dict) or not entries:
             raise RuntimeError("Configure GODATA_RELAY_AGENTS with authorized agents")
         tokens = set()
+        keys = set()
         for agent_id, credentials in entries.items():
             if not AGENT_ID.fullmatch(agent_id) or not isinstance(credentials, dict):
                 raise RuntimeError("Invalid agent registry")
             token, key = credentials.get("token"), credentials.get("api_key")
             if not isinstance(token, str) or not isinstance(key, str) or min(len(token), len(key)) < 24:
                 raise RuntimeError("Agent token and API key must have at least 24 characters")
-            if token in tokens or same(token, key):
+            if token in tokens or key in keys or token in keys or key in tokens or same(token, key):
                 raise RuntimeError("Use a unique agent token, separate from its API key")
             tokens.add(token)
+            keys.add(key)
         app.state.registry = entries
         app.state.sessions = {}
         yield
@@ -108,7 +110,7 @@ def create_app(registry=None):
                 elif kind not in {"end", "error"}:
                     raise ValueError("Invalid frame")
                 await asyncio.wait_for(queue.put(frame), 10)
-        except (WebSocketDisconnect, ValueError, TypeError, AttributeError, KeyError, ConnectionError, TimeoutError):
+        except (WebSocketDisconnect, ValueError, TypeError, AttributeError, KeyError, ConnectionError, TimeoutError, RuntimeError):
             pass
         finally:
             session.closed.set()
@@ -184,7 +186,7 @@ def create_app(registry=None):
 
             started = True
             return StreamingResponse(stream(), status_code=frame["status"], headers=headers)
-        except (ConnectionError, TimeoutError, RuntimeError):
+        except (ConnectionError, TimeoutError, RuntimeError, WebSocketDisconnect):
             raise HTTPException(502, "Agent response unavailable; execution status may be unknown") from None
         finally:
             if not started:
