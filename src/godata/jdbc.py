@@ -27,7 +27,8 @@ def _runtime(settings: Settings):
                 if not jar.is_file():
                     raise JdbcError(f"Driver JDBC não encontrado: {jar}")
                 auth_dir = Path(settings.jdbc_auth_dir).expanduser().resolve()
-                jvm = os.environ.get("GODATA_JVM_PATH") or jpype.getDefaultJVMPath()
+                configured_jvm = os.environ.get("GODATA_JVM_PATH")
+                jvm = str(Path(configured_jvm).resolve()) if configured_jvm else jpype.getDefaultJVMPath()
                 jpype.startJVM(jvm, f"-Djava.library.path={auth_dir}", classpath=[str(jar)], convertStrings=True)
             driver = jpype.JClass("com.microsoft.sqlserver.jdbc.SQLServerDataSource")
         return jpype, driver
@@ -109,7 +110,7 @@ def read_result(result_set) -> tuple[list[str], list[list[Any]]]:
         for i, kind in enumerate(types, 1):
             if kind in {-2, -3, -4, 2004}:
                 raw = result_set.getBytes(i)
-                value = None if raw is None else base64.b64encode(bytes(raw)).decode("ascii")
+                value = None if raw is None else base64.b64encode(bytes(int(b) & 255 for b in raw)).decode("ascii")
             elif kind in {-7, 16}:
                 value = bool(result_set.getBoolean(i))
             elif kind in {-6, 5, 4, -5}:
