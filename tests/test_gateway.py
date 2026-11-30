@@ -1,153 +1,138 @@
-import sys
 import threading
-from types import SimpleNamespace
 
 import pytest
 
 from godata.config import Settings
-from godata.gateway import QueryCancelledError, QueryTimeoutError, SqlServerGateway
+from godata.gateway import InvalidTargetError, QueryCancelledError, QueryTimeoutError, SqlServerGateway
+from godata import jdbc
 
 
-class FakeCursor:
-    description = [("value",)]
-    rowcount = -1
-
-    def execute(self, query, parameters):
-        assert query == "SELECT ?"
-        assert parameters == (7,)
-
-    def fetchall(self):
-        return [(7,)]
-
-
-class FakeConnection:
-    def __init__(self):
-        self.timeout = 0
-        self.rolled_back = False
-        self.committed = False
+class Statement:
+    def __init__(self, has_rows=True):
+        self.has_rows = has_rows
+        self.count = 3
+        self.bound = []
+        self.timeout = None
         self.closed = False
 
-    def cursor(self):
-        assert self.timeout == 42
-        return FakeCursor()
+    def setQueryTimeout(self, value):
+        self.timeout = value
 
-    def rollback(self):
-        self.rolled_back = True
+    def execute(self):
+        return self.has_rows
 
-    def commit(self):
-        self.committed = True
+    def getResultSet(self):
+        return self
+
+    def getUpdateCount(self):
+        return self.count
+
+    def getMoreResults(self):
+        self.count = -1
+        return False
 
     def close(self):
         self.closed = True
 
 
-def test_query_timeout_is_set_on_connection_before_cursor(monkeypatch):
-    connection = FakeConnection()
-    fake_pyodbc = SimpleNamespace(
-        Error=Exception,
-        connect=lambda *args, **kwargs: connection,
-    )
-    monkeypatch.setitem(sys.modules, "pyodbc", fake_pyodbc)
-    settings = Settings(api_key="a" * 32, query_timeout_seconds=42)
+class Connection:
+    def __init__(self, statement):
+        self.statement = statement
+        self.committed = self.rolled_back = self.closed = False
 
-    result = SqlServerGateway(settings).execute("sql01", "ERP", "SELECT ?", [7])
+    def setAutoCommit(self, value):
+        assert value is False
 
+    def prepareStatement(self, query):
+        return self.statement
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        self.closed = True
+
+
+def setup(monkeypatch, statement):
+    connection = Connection(statement)
+    monkeypatch.setattr(jdbc, "connect", lambda *args: connection)
+    monkeypatch.setattr(jdbc, "bind", lambda stmt, index, value: stmt.bound.append((index, value)))
+    monkeypatch.setattr(jdbc, "read_result", lambda rs: (["value"], [[7]]))
+    return connection
+
+
+def test_query_timeout_and_parameters(monkeypatch):
+    statement = Statement()
+    connection = setup(monkeypatch, statement)
+    result = SqlServerGateway(Settings(api_key="a"*32, query_timeout_seconds=42)).execute("sql01", "ERP", "SELECT ?", [7])
     assert result.rows == [[7]]
-    assert result.rows_affected == 0
-    assert connection.committed
-    assert connection.rolled_back
-    assert connection.closed
+    assert statement.timeout == 42
+    assert statement.bound == [(1, 7)]
+    assert connection.committed and connection.closed and statement.closed
+    assert not connection.rolled_back
 
 
-def test_odbc_timeout_is_classified(monkeypatch):
-    class FakeOdbcError(Exception):
-        pass
-
-    def raise_timeout(*args, **kwargs):
-        raise FakeOdbcError("HYT00", "query timeout expired")
-
-    monkeypatch.setitem(
-        sys.modules,
-        "pyodbc",
-        SimpleNamespace(Error=FakeOdbcError, connect=raise_timeout),
-    )
-
-    with pytest.raises(QueryTimeoutError):
-        SqlServerGateway(Settings(api_key="a" * 32)).execute("sql01", "ERP", "SELECT 1", [])
-
-
-def test_non_result_query_is_committed_and_reports_affected_rows(monkeypatch):
-    class WriteCursor:
-        description = None
-        rowcount = 3
-
-        def execute(self, query, parameters):
-            assert query == "DELETE FROM clientes"
-            assert parameters == ()
-
-        def nextset(self):
-            return False
-
-    class WriteConnection(FakeConnection):
-        def cursor(self):
-            return WriteCursor()
-
-    connection = WriteConnection()
-    monkeypatch.setitem(sys.modules, "pyodbc", SimpleNamespace(Error=Exception, connect=lambda *args, **kwargs: connection))
-
-    result = SqlServerGateway(Settings(api_key="a" * 32)).execute("sql01", "ERP", "DELETE FROM clientes", [])
-
-    assert result.columns == []
-    assert result.rows == []
+def test_write(monkeypatch):
+    connection = setup(monkeypatch, Statement(False))
+    result = SqlServerGateway(Settings(api_key="a"*32)).execute("sql01", "ERP", "DELETE FROM clientes", [])
     assert result.rows_affected == 3
+    assert result.columns == []
     assert connection.committed
 
 
-def test_running_job_can_be_cancelled(monkeypatch):
-    class FakeOdbcError(Exception):
-        pass
+def test_timeout_rollback(monkeypatch):
+    class Timeout(Exception):
+        def getSQLState(self):
+            return "HYT00"
+    class Failing(Statement):
+        def execute(self):
+            raise Timeout()
+    connection = setup(monkeypatch, Failing())
+    with pytest.raises(QueryTimeoutError):
+        SqlServerGateway(Settings(api_key="a"*32)).execute("sql01", "ERP", "SELECT 1", [])
+    assert connection.rolled_back and connection.closed and not connection.committed
 
-    class CancellableCursor:
-        description = [("value",)]
 
-        def __init__(self):
-            self.started = threading.Event()
-            self.cancelled = threading.Event()
-
-        def execute(self, query, parameters):
-            self.started.set()
-            assert self.cancelled.wait(timeout=1)
-            raise FakeOdbcError("HY008", "operation cancelled")
-
+def test_cancel(monkeypatch):
+    started, cancelled = threading.Event(), threading.Event()
+    class Cancellable(Statement):
+        def execute(self):
+            started.set()
+            assert cancelled.wait(2)
+            raise RuntimeError("cancelled")
         def cancel(self):
-            self.cancelled.set()
-
-    cursor = CancellableCursor()
-
-    class CancellableConnection(FakeConnection):
-        def cursor(self):
-            return cursor
-
-    gateway = SqlServerGateway(Settings(api_key="a" * 32))
-    monkeypatch.setitem(
-        sys.modules,
-        "pyodbc",
-        SimpleNamespace(Error=FakeOdbcError, connect=lambda *args, **kwargs: CancellableConnection()),
-    )
+            cancelled.set()
+    connection = setup(monkeypatch, Cancellable())
+    gateway = SqlServerGateway(Settings(api_key="a"*32))
     errors = []
-
-    def execute():
+    def run():
         try:
-            gateway.execute_job("job-1", "sql01", "ERP", "WAITFOR", [])
+            gateway.execute_job("job", "sql01", "ERP", "WAITFOR", [])
         except Exception as exc:
             errors.append(exc)
-
-    worker = threading.Thread(target=execute)
+    worker = threading.Thread(target=run)
     worker.start()
-    assert cursor.started.wait(timeout=1)
-    assert gateway.cancel("job-1") is True
-    worker.join(timeout=1)
-
+    assert started.wait(2)
+    assert gateway.cancel("job")
+    worker.join(2)
     assert not worker.is_alive()
-    assert len(errors) == 1
     assert isinstance(errors[0], QueryCancelledError)
+    assert connection.rolled_back
+
+
+@pytest.mark.parametrize("server,expected", [
+    ("sql01", ("sql01", None, None)),
+    (r"sql01\PROD", ("sql01", "PROD", None)),
+    ("sql01,1433", ("sql01", None, 1433)),
+    ("sql01:1433", ("sql01", None, 1433)),
+])
+def test_server_parsing(server, expected):
+    assert jdbc.parse_server(server) == expected
+
+
+def test_invalid_port():
+    with pytest.raises(InvalidTargetError):
+        SqlServerGateway(Settings(api_key="a"*32)).execute("sql01,99999", "ERP", "SELECT 1", [])
