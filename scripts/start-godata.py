@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 import urllib.request
+from dotenv import dotenv_values
+from urllib.parse import urlsplit
 from pathlib import Path
 
 
@@ -80,21 +82,19 @@ def main() -> int:
     tunnel_out_handle = None
     tunnel_err_handle = None
     try:
-        for required in (PYTHON_EXE, CLOUDFLARED_EXE, ENV_FILE):
+        for required in (PYTHON_EXE, ENV_FILE):
             if not required.exists():
                 raise RuntimeError(f"Arquivo obrigatório não encontrado: {required}")
 
         api_key = read_api_key()
+        config = dotenv_values(ENV_FILE, encoding="utf-8-sig")
+        provider = config.get("GODATA_TUNNEL_PROVIDER") or "auto"
+        if provider not in {"auto", "relay", "local", "cloudflare"}:
+            raise RuntimeError("GODATA_TUNNEL_PROVIDER inválido")
         app_environment = os.environ.copy()
         for name in tuple(app_environment):
             if name.startswith("GODATA_"):
                 del app_environment[name]
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        tunnel_out = LOG_DIR / "cloudflared.out.log"
-        tunnel_err = LOG_DIR / "cloudflared.err.log"
-        tunnel_out_handle = tunnel_out.open("wb")
-        tunnel_err_handle = tunnel_err.open("wb")
-
         app = subprocess.Popen(
             [
                 str(PYTHON_EXE), "-m", "uvicorn", "godata.main:app",
@@ -107,26 +107,52 @@ def main() -> int:
         )
         wait_for_health(app)
 
-        tunnel = subprocess.Popen(
-            [
-                str(CLOUDFLARED_EXE), "tunnel", "--no-autoupdate",
-                "--url", "http://127.0.0.1:4400",
-            ],
-            cwd=INSTALL_DIR,
-            stdout=tunnel_out_handle,
-            stderr=tunnel_err_handle,
-            creationflags=CREATE_NEW_PROCESS_GROUP,
-        )
-        tunnel_url = wait_for_tunnel_url(tunnel, tunnel_out, tunnel_err)
-
-        print("=" * 60)
-        print(" GoData iniciado com Cloudflare Tunnel")
-        print("=" * 60)
-        print(f"URL:       {tunnel_url}")
-        print(f"Swagger:   {tunnel_url}/docs")
-        print(f"API Key:   {api_key}")
-        print("\nMantenha esta janela aberta. Pressione Ctrl+C para encerrar.")
-        return tunnel.wait()
+        local_url = "http://127.0.0.1:4400"
+        print(f"GoData local: {local_url}", flush=True)
+        print(f"API Key: {api_key}", flush=True)
+        relay_configured = all(config.get(name) for name in (
+            "GODATA_RELAY_URL", "GODATA_RELAY_AGENT_ID", "GODATA_RELAY_TOKEN"))
+        if provider in {"auto", "relay"} and relay_configured:
+            try:
+                tunnel = subprocess.Popen(
+                    [str(PYTHON_EXE), "-m", "godata.relay_agent"],
+                    cwd=INSTALL_DIR, env=app_environment,
+                    creationflags=CREATE_NEW_PROCESS_GROUP,
+                )
+                url = config["GODATA_RELAY_URL"].rstrip("/")
+                if urlsplit(url).scheme == "wss":
+                    print(f"Relay (quando conectado): https://{url[6:]}/agents/{config['GODATA_RELAY_AGENT_ID']}", flush=True)
+            except OSError:
+                print("Não foi possível iniciar o relay; modo local ativo.", flush=True)
+        elif provider == "relay":
+            print("Relay não configurado; modo local ativo.", flush=True)
+        elif provider == "cloudflare":
+            try:
+                if not CLOUDFLARED_EXE.is_file():
+                    raise RuntimeError("cloudflared não instalado")
+                LOG_DIR.mkdir(parents=True, exist_ok=True)
+                tunnel_out = LOG_DIR / "cloudflared.out.log"
+                tunnel_err = LOG_DIR / "cloudflared.err.log"
+                tunnel_out_handle = tunnel_out.open("wb")
+                tunnel_err_handle = tunnel_err.open("wb")
+                tunnel = subprocess.Popen(
+                    [str(CLOUDFLARED_EXE), "tunnel", "--no-autoupdate", "--url", local_url],
+                    cwd=INSTALL_DIR, stdout=tunnel_out_handle, stderr=tunnel_err_handle,
+                    creationflags=CREATE_NEW_PROCESS_GROUP,
+                )
+                tunnel_url = wait_for_tunnel_url(tunnel, tunnel_out, tunnel_err)
+                print(f"Cloudflare: {tunnel_url}", flush=True)
+            except (OSError, RuntimeError):
+                terminate(tunnel)
+                tunnel = None
+                print("Cloudflared indisponível; modo local ativo.", flush=True)
+        print("Mantenha esta janela aberta. Ctrl+C para encerrar.", flush=True)
+        while app.poll() is None:
+            if tunnel is not None and tunnel.poll() is not None:
+                print("Provedor remoto encerrou; modo local continua ativo.", flush=True)
+                tunnel = None
+            time.sleep(1)
+        return app.returncode
     except KeyboardInterrupt:
         return 0
     except Exception as exc:

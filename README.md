@@ -118,7 +118,7 @@ wget.exe -q https://raw.githubusercontent.com/wanbnn/godata/main/install.bat -O 
 ```
 
 O instalador baixa o GoData em `%LOCALAPPDATA%\GoData`, localiza ou instala Python 3.11+, instala
-o Java 21 portátil e o Microsoft JDBC Driver 13.2.1 com a DLL de autenticação integrada, baixa o `cloudflared`, cria o ambiente virtual e
+o Java 21 portátil e o Microsoft JDBC Driver 13.2.1 com a DLL de autenticação integrada, cria o ambiente virtual (Cloudflared é opcional) e
 gera uma API key criptograficamente aleatória. Uma reinstalação preserva a chave; para
 substituí-la, baixe o `install.ps1` e execute-o com `-RotateApiKey`.
 
@@ -137,8 +137,7 @@ GODATA_QUERY_JOB_TTL_SECONDS=3600
 GODATA_SSE_HEARTBEAT_SECONDS=15
 ```
 
-Ao entrar no Windows, uma janela inicia o GoData e mostra a API key e a nova URL temporária
-`trycloudflare.com`. A janela deve permanecer aberta. O instalador tenta registrar o startup,
+Ao entrar no Windows, uma janela inicia o GoData e mostra a API key, a URL local e o status do provedor remoto, quando configurado. A janela deve permanecer aberta. O instalador tenta registrar o startup,
 nesta ordem:
 
 1. tarefa interativa no Agendador de Tarefas;
@@ -154,7 +153,7 @@ Windows não podem ser contornadas pelo instalador. O instalador JDBC utiliza Ja
 - Windows Server ou Windows 10/11 ingressado no domínio;
 - Python 3.11 ou superior;
 - Java 21, Microsoft JDBC Driver for SQL Server e DLL de autenticação integrada (Windows x64);
-- `cloudflared` instalado e disponível no `PATH`;
+- Cloudflared opcional, somente se escolhido como provedor de túnel;
 - uma conta AD dedicada, com as permissões necessárias nos bancos acessados.
 
 > As consultas são executadas com as permissões da conta AD do serviço. Restrinja essa conta
@@ -201,10 +200,80 @@ prpm run dev
 
 Abra `http://localhost:4400/docs` para consultar o OpenAPI/Swagger.
 
+
+## GoData Relay (sem Cloudflared)
+
+O relay é um servidor Python/FastAPI hospedado em infraestrutura própria e autorizada.
+O agente GoData conecta-se por WSS, com autenticação individual, mantendo a API local
+funcional mesmo quando o relay estiver indisponível. Não encaminha TCP genérico nem outros
+hosts/portas. Somente as rotas GoData de consulta, discovery, jobs e health são permitidas.
+
+### Servidor (VPS)
+
+Instale o repositório em um ambiente virtual Python 3.11+ e configure um registro de agentes.
+Cada agente necessita de um token independente, além da API key já gerada no Windows.
+Gere tokens com `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+Exemplo (substitua TODOS os valores, não use credenciais reais no Git):
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install .
+export GODATA_RELAY_AGENTS='{"empresa01":{"token":"SUBSTITUA_POR_TOKEN_ALEATORIO","api_key":"SUBSTITUA_PELA_API_KEY_DO_AGENT"}}'
+uvicorn godata.relay_server:app --host 127.0.0.1 --port 8080 --workers 1 --ws-max-size 2097152 --no-access-log
+```
+
+Em produção, forneça o registro por um secret manager ou arquivo de ambiente protegido,
+execute como usuário sem privilégios e configure HTTPS com certificado válido em um proxy
+reverso (por exemplo, Caddy). Exemplo de Caddyfile, com domínio e DNS próprios:
+
+```caddyfile
+relay.exemplo.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+```
+
+Não exponha diretamente a porta 8080. Use apenas um worker: as sessões são mantidas em memória.
+O relay é um intermediário confiável e vê requisições e respostas em texto claro após TLS;
+restrinja acesso, não registre conteúdo/credenciais e use políticas de rede aprovadas.
+Não use o relay para contornar bloqueios corporativos. Para dados sensíveis, avalie controles
+adicionais (mTLS, segregação de infraestrutura, auditoria e regras de acesso por cliente).
+
+### Agente Windows
+
+Depois da instalação normal, edite `%LOCALAPPDATA%\GoData\.env`:
+
+```env
+GODATA_TUNNEL_PROVIDER=relay
+GODATA_RELAY_URL=wss://relay.exemplo.com
+GODATA_RELAY_AGENT_ID=empresa01
+GODATA_RELAY_TOKEN=SUBSTITUA_POR_TOKEN_ALEATORIO
+```
+
+Mantenha a API key existente (deve coincidir com o registro da VPS). Reinicie o launcher
+GoData. A URL estável do SDK passa a ser `https://relay.exemplo.com/agents/empresa01`;
+não é necessário modificar o SDK. O relay reconecta automaticamente com backoff.
+A API local continua em `http://127.0.0.1:4400`. Swagger permanece apenas local.
+
+Modos: `auto` (padrão, relay se configurado, senão local), `relay`, `local` e
+`cloudflare` (opt-in explícito). O instalador preserva a configuração do relay e a API key
+ao reinstalar; para optar pelo Cloudflared, baixe o instalador e execute
+` .\install.ps1 -TunnelProvider cloudflare`. Se o binário falhar, o modo local permanece.
+Não há fallback automático para um provedor público. Uma instalação sem configuração remota
+não terá URL pública até que um provedor autorizado seja configurado.
+
+O protocolo v1 usa streaming de respostas (inclusive SSE), até 16 requisições simultâneas por
+agente, corpo de até 1 MiB por requisição e timeout de início de resposta de 60 s
+(3600 s para o endpoint síncrono), com 120 s de inatividade durante streaming. Para operações
+longas, prefira jobs assíncronos e reutilize a Idempotency-Key. Não há reenvio automático de
+consultas após desconexões: a execução pode ter sido concluída no banco.
+
 ## Cloudflare Tunnel
 
-O GoData escuta apenas em `127.0.0.1:4400`; o acesso externo deve passar pelo
-[`cloudflared`](https://github.com/cloudflare/cloudflared). Para criar um endereço temporário
+O GoData escuta apenas em `127.0.0.1:4400`; o acesso externo pode passar pelo GoData Relay ou pelo
+[`cloudflared`](https://github.com/cloudflare/cloudflared), quando autorizado. Para criar um endereço temporário
 de teste, mantenha `prpm run dev` ou `prpm run start` em execução e, em outro terminal, rode:
 
 ```powershell
@@ -347,7 +416,7 @@ visíveis são retornadas. Os endpoints também estão disponíveis para teste i
 - `X-Request-ID` para correlação sem registrar a consulta ou os dados.
 
 O banco **não é publicado diretamente** pelo GoData. O servidor HTTP fica acessível apenas no
-loopback e o Cloudflare Tunnel fornece a conexão externa com TLS, sem expor a porta 4400.
+loopback; o provedor remoto autorizado fornece a conexão externa com TLS, sem expor a porta 4400.
 
 Por padrão, `GODATA_QUERY_TIMEOUT_SECONDS=0` permite que a consulta termine sem um limite
 artificial de execução. Defina um valor positivo para impor um limite. O

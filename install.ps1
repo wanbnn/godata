@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "GoData"),
-    [switch]$RotateApiKey
+    [switch]$RotateApiKey,
+    [ValidateSet("auto", "relay", "local", "cloudflare")]
+    [string]$TunnelProvider
 )
 
 $ErrorActionPreference = "Stop"
@@ -108,7 +110,7 @@ function Register-GoDataStartup([string]$PythonExe, [string]$Launcher) {
         $shortcut.TargetPath = $PythonExe
         $shortcut.Arguments = '"{0}"' -f $Launcher
         $shortcut.WorkingDirectory = Split-Path -Parent (Split-Path -Parent $Launcher)
-        $shortcut.Description = "GoData com Cloudflare Tunnel"
+        $shortcut.Description = "GoData"
         $shortcut.Save()
         if (Test-Path -LiteralPath $startupLink) { return "Atalho na pasta Startup do usuário" }
     } catch { throw "Nenhum método de inicialização foi permitido por este Windows: $($_.Exception.Message)" }
@@ -179,18 +181,36 @@ try {
     Download-File "$maven/mssql-jdbc/$jdbcVersion.jre11/mssql-jdbc-$jdbcVersion.jre11.jar" $jar
     Download-File "$maven/mssql-jdbc_auth/$jdbcVersion.x64/mssql-jdbc_auth-$jdbcVersion.x64.dll" $auth
 
-    Write-Step "Instalando cloudflared"
-    $binDir = Join-Path $InstallDir "bin"
-    New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-    $cloudflaredArch = switch ($env:PROCESSOR_ARCHITECTURE) {
-        "ARM64" { "arm64" }
-        "x86" { "386" }
-        default { "amd64" }
+    $envFile = Join-Path $InstallDir ".env"
+    $oldTunnel = @{}
+    if (Test-Path -LiteralPath $envFile) {
+        Get-Content -LiteralPath $envFile | ForEach-Object {
+            if ($_ -match '^(GODATA_(TUNNEL_PROVIDER|RELAY_URL|RELAY_AGENT_ID|RELAY_TOKEN))=(.*)$') {
+                $oldTunnel[$Matches[1]] = $Matches[3]
+            }
+        }
     }
-    $cloudflaredExe = Join-Path $binDir "cloudflared.exe"
-    Download-File "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-$cloudflaredArch.exe" $cloudflaredExe
-    & $cloudflaredExe --version
-    if ($LASTEXITCODE -ne 0) { throw "cloudflared baixado não pôde ser executado." }
+    if (-not $TunnelProvider) {
+        $TunnelProvider = $oldTunnel["GODATA_TUNNEL_PROVIDER"]
+        if ($TunnelProvider -notin @("auto", "relay", "local", "cloudflare")) { $TunnelProvider = "auto" }
+    }
+    if ($TunnelProvider -eq "cloudflare") {
+        try {
+            Write-Step "Instalando cloudflared (opcional)"
+            $binDir = Join-Path $InstallDir "bin"
+            New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+            $cloudflaredExe = Join-Path $binDir "cloudflared.exe"
+            if (-not (Test-Path -LiteralPath $cloudflaredExe)) {
+                $download = Join-Path $tempDir "cloudflared.exe"
+                Download-File "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" $download
+                Move-Item -LiteralPath $download -Destination $cloudflaredExe -Force
+            }
+            & $cloudflaredExe --version
+            if ($LASTEXITCODE -ne 0) { throw "cloudflared indisponível." }
+        } catch {
+            Write-Warning "Cloudflared indisponível. O GoData continuará em modo local."
+        }
+    }
 
     Write-Step "Criando ambiente Python isolado"
     $venvDir = Join-Path $InstallDir ".venv"
@@ -218,6 +238,10 @@ try {
     $apiKey = if ($existingKey) { $existingKey } else { New-ApiKey }
     @(
         "GODATA_API_KEY=$apiKey",
+        "GODATA_TUNNEL_PROVIDER=$TunnelProvider",
+        "GODATA_RELAY_URL=$($oldTunnel['GODATA_RELAY_URL'])",
+        "GODATA_RELAY_AGENT_ID=$($oldTunnel['GODATA_RELAY_AGENT_ID'])",
+        "GODATA_RELAY_TOKEN=$($oldTunnel['GODATA_RELAY_TOKEN'])",
         "GODATA_JDBC_JAR=bin/jdbc/mssql-jdbc.jar",
         "GODATA_JDBC_AUTH_DIR=bin/jdbc",
         "GODATA_JVM_PATH=bin/java/bin/server/jvm.dll",
@@ -240,7 +264,7 @@ try {
     Write-Host "Pasta:    $InstallDir"
     Write-Host "Startup:  $startupMethod"
     Write-Host "API Key:  $apiKey" -ForegroundColor Yellow
-    Write-Host "A URL do túnel aparecerá na janela do GoData." -ForegroundColor Cyan
+    Write-Host "A URL local e o status do provedor aparecerão na janela do GoData." -ForegroundColor Cyan
     Write-Host "============================================================"
 
     try {
