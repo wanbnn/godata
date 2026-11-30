@@ -5,7 +5,7 @@
 
 SDK Python e proxy HTTP para SQL Server com autenticação Windows/AD ou login e senha do SQL Server. Configure uma vez
 e execute T-SQL diretamente por Python, sem montar requisições `requests` ou administrar conexões
-ODBC no cliente.
+JDBC no cliente.
 
 ![Aplicação Python → GoData → SQL Server](docs/assets/godata-architecture.png)
 
@@ -64,7 +64,7 @@ e `POST /v1/queries`, envie `username` e `password` no JSON junto com `server`,
 `database` e `query`. As credenciais são enviadas no corpo da submissão e não fazem
 parte das respostas dos jobs. Os endpoints de discovery continuam usando Windows/AD.
 
-Use `query` (ou seu alias `execute`) para qualquer T-SQL. Os parâmetros usam `?`, como no ODBC:
+Use `query` (ou seu alias `execute`) para qualquer T-SQL. Os parâmetros usam `?`, como no JDBC:
 
 ```python
 result = engine.query(
@@ -118,14 +118,16 @@ wget.exe -q https://raw.githubusercontent.com/wanbnn/godata/main/install.bat -O 
 ```
 
 O instalador baixa o GoData em `%LOCALAPPDATA%\GoData`, localiza ou instala Python 3.11+, instala
-o Microsoft ODBC Driver 18 quando necessário, baixa o `cloudflared`, cria o ambiente virtual e
+o Java 21 portátil e o Microsoft JDBC Driver 13.2.1 com a DLL de autenticação integrada, baixa o `cloudflared`, cria o ambiente virtual e
 gera uma API key criptograficamente aleatória. Uma reinstalação preserva a chave; para
 substituí-la, baixe o `install.ps1` e execute-o com `-RotateApiKey`.
 
 A instalação automática grava estes padrões:
 
 ```env
-GODATA_ODBC_DRIVER=ODBC Driver 18 for SQL Server
+GODATA_JDBC_JAR=bin/jdbc/mssql-jdbc.jar
+GODATA_JDBC_AUTH_DIR=bin/jdbc
+GODATA_JVM_PATH=bin/java/bin/server/jvm.dll
 GODATA_ENCRYPT=true
 GODATA_TRUST_SERVER_CERTIFICATE=true
 GODATA_CONNECTION_TIMEOUT_SECONDS=2048
@@ -145,14 +147,13 @@ nesta ordem:
 
 Todos os métodos são verificados antes de o instalador concluir. Políticas corporativas podem
 bloquear CMD, PowerShell, downloads ou todos os mecanismos de startup; essas restrições do
-Windows não podem ser contornadas pelo instalador. A instalação do driver ODBC pode apresentar
-um prompt UAC, que precisa ser autorizado pelo usuário ou administrador.
+Windows não podem ser contornadas pelo instalador. O instalador JDBC utiliza Java portátil e não instala o ODBC. A instalação automática requer Python Windows x64.
 
 ## Requisitos
 
 - Windows Server ou Windows 10/11 ingressado no domínio;
 - Python 3.11 ou superior;
-- Microsoft ODBC Driver 18 for SQL Server;
+- Java 21, Microsoft JDBC Driver for SQL Server e DLL de autenticação integrada (Windows x64);
 - `cloudflared` instalado e disponível no `PATH`;
 - uma conta AD dedicada, com as permissões necessárias nos bancos acessados.
 
@@ -160,6 +161,8 @@ um prompt UAC, que precisa ser autorizado pelo usuário ou administrador.
 > ao mínimo necessário e não exponha a API para redes não confiáveis.
 
 ## Instalação com PRPM
+
+Para executar o servidor sem o instalador, disponibilize o JAR JDBC, Java e, no Windows, a DLL de autenticação integrada nas localizações configuradas abaixo. O SDK HTTP não precisa iniciar uma JVM.
 
 Com o `prpm` disponível, dentro desta pasta:
 
@@ -187,7 +190,9 @@ Se preferir, defina-as no PowerShell antes de iniciar:
 
 ```powershell
 $env:GODATA_API_KEY = "uma-chave-aleatoria-com-pelo-menos-24-caracteres"
-$env:GODATA_ODBC_DRIVER = "ODBC Driver 18 for SQL Server"
+$env:GODATA_JDBC_JAR = "bin/jdbc/mssql-jdbc.jar"
+$env:GODATA_JDBC_AUTH_DIR = "bin/jdbc"
+$env:GODATA_JVM_PATH = "bin/java/bin/server/jvm.dll"
 $env:GODATA_ENCRYPT = "true"
 $env:GODATA_TRUST_SERVER_CERTIFICATE = "true"
 
@@ -312,7 +317,7 @@ Para comandos que não retornam dados, `columns` e `rows` ficam vazios e `rows_a
 o total de linhas afetadas quando o SQL Server o disponibiliza.
 Quando um lote produz mais de um conjunto de resultados, a resposta contém o primeiro deles.
 
-Os parâmetros usam marcadores `?` do ODBC. Valores `decimal` são retornados como string para
+Os parâmetros usam marcadores `?` do JDBC. Valores `decimal` são retornados como string para
 preservar precisão; datas usam ISO 8601; binários usam Base64. Os dados são retornados como
 vetores para preservar colunas duplicadas no resultado.
 
@@ -334,7 +339,7 @@ visíveis são retornadas. Os endpoints também estão disponíveis para teste i
 ## Controles operacionais
 
 - `X-API-Key`, comparada em tempo constante;
-- parâmetros ODBC separados do SQL;
+- parâmetros JDBC separados do SQL;
 - conexão com `ApplicationIntent=ReadWrite` e commit após execução bem-sucedida;
 - rollback e fechamento da conexão em caso de falha;
 - timeout de conexão e de consulta;
