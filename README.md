@@ -257,8 +257,8 @@ GoData. A URL estável do SDK passa a ser `https://relay.exemplo.com/agents/empr
 não é necessário modificar o SDK. O relay reconecta automaticamente com backoff.
 A API local continua em `http://127.0.0.1:4400`. Swagger permanece apenas local.
 
-Modos: `auto` (padrão, relay se configurado, senão local), `relay`, `local` e
-`cloudflare` (opt-in explícito). O instalador preserva a configuração do relay e a API key
+Modos: `auto` (relay se configurado, senão local), `relay`, `local`,
+`cloudflare`, `ssh-auto`, `localhostrun` e `serveo`. O instalador preserva a configuração do relay e a API key
 ao reinstalar; para optar pelo Cloudflared, baixe o instalador e execute
 ` .\install.ps1 -TunnelProvider cloudflare`. Se o binário falhar, o modo local permanece.
 Não há fallback automático para um provedor público. Uma instalação sem configuração remota
@@ -269,6 +269,35 @@ agente, corpo de até 1 MiB por requisição e timeout de início de resposta de
 (3600 s para o endpoint síncrono), com 120 s de inatividade durante streaming. Para operações
 longas, prefira jobs assíncronos e reutilize a Idempotency-Key. Não há reenvio automático de
 consultas após desconexões: a execução pode ter sido concluída no banco.
+
+## Túneis SSH públicos opcionais (localhost.run e Serveo)
+
+O comando de instalação padrão solicita autorização interativa para estes provedores
+quando não há relay ou preferência anterior configurada. Responder `s` seleciona
+`ssh-auto`, gravado no .env; recusar mantém o modo local. Para mudar uma instalação
+existente, execute:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/wanbnn/godata/main/install.ps1))) -TunnelProvider ssh-auto
+```
+
+Use apenas em redes autorizadas e para testes sem dados sensíveis: o provedor externo
+termina HTTPS e pode ler a API key, consultas e resultados. Não use para contornar
+restrições de segurança. O GoData não instala OpenSSH nem muda regras de firewall.
+São necessários o cliente OpenSSH e ssh-keyscan, disponíveis como recurso opcional
+do Windows. Se indisponíveis ou não autorizados, a API continua local.
+
+O modo ssh-auto tenta localhost.run primeiro e Serveo depois. Só mantém um túnel
+cuja URL HTTPS passe na verificação /health, sem enviar API key. Valida as chaves
+SSH com fingerprints oficiais e não usa credenciais SSH pessoais. Se o processo
+SSH cair, tenta o outro provedor; se ambos falharem, permanece local.
+Os modos localhostrun e serveo permitem selecionar somente um provedor.
+As URLs gratuitas são temporárias e podem mudar. Consulte a janela do GoData.
+O SDK deste repositório inclui o header de API recomendado pelo Serveo.
+
+Documentação: [localhost.run](https://localhost.run/docs/security) e
+[Serveo](https://serveo.net/docs/). Alterações de host key exigem atualização
+verificada dos pins. Não há fallback para outros destinos ou portas.
 
 ## Cloudflare Tunnel
 
