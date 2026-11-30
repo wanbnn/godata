@@ -99,7 +99,8 @@ def start(provider: str, directory: Path, app):
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     args = [
         ssh, "-F", str(empty_config), "-T", "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts.as_posix()}",
+        "-o", "StrictHostKeyChecking=yes", "-o", f'UserKnownHostsFile="{known_hosts.as_posix()}"',
+        "-o", "GlobalKnownHostsFile=none",
         "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "IdentitiesOnly=yes",
         "-o", "IdentityFile=none", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no",
         "-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes",
