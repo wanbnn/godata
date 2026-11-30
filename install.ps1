@@ -2,7 +2,7 @@
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "GoData"),
     [switch]$RotateApiKey,
-    [ValidateSet("auto", "relay", "local", "cloudflare")]
+    [ValidateSet("auto", "relay", "local", "cloudflare", "ssh-auto", "localhostrun", "serveo")]
     [string]$TunnelProvider
 )
 
@@ -192,7 +192,21 @@ try {
     }
     if (-not $TunnelProvider) {
         $TunnelProvider = $oldTunnel["GODATA_TUNNEL_PROVIDER"]
-        if ($TunnelProvider -notin @("auto", "relay", "local", "cloudflare")) { $TunnelProvider = "auto" }
+        if ($TunnelProvider -notin @("auto", "relay", "local", "cloudflare", "ssh-auto", "localhostrun", "serveo")) { $TunnelProvider = "auto" }
+        if ($TunnelProvider -eq "auto" -and -not $oldTunnel["GODATA_RELAY_URL"]) {
+            Write-Warning "Tunel publico de terceiros: use apenas para testes e em rede autorizada. O provedor pode ler trafego HTTP, incluindo dados SQL e API key."
+            $TunnelProvider = "local"
+            try {
+                $answer = Read-Host "Autoriza localhost.run e Serveo neste ambiente? [s/N]"
+                if ($answer -match "^(s|sim)$") { $TunnelProvider = "ssh-auto" }
+            } catch { Write-Warning "Sem confirmacao interativa; mantendo modo local." }
+        }
+    }
+    if ($TunnelProvider -in @("ssh-auto", "localhostrun", "serveo")) {
+        Write-Warning "Tunel publico autorizado: nao use com dados corporativos sensiveis sem aprovacao."
+        if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
+            Write-Warning "OpenSSH Client nao encontrado. GoData funcionara localmente; solicite instalacao autorizada do recurso Windows."
+        }
     }
     if ($TunnelProvider -eq "cloudflare") {
         try {
